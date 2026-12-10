@@ -1,0 +1,13 @@
+# Teste rápido da v4 com ruído limitado em banda e correlação lateral.
+base: config_v4_smoke.yaml
+
+paths:
+  processed_dir: data/smoke/processed_v4_banda
+  results_dir: results_smoke_v4_banda
+  figures_dir: results_smoke_v4_banda/figures
+  tables_dir: results_smoke_v4_banda/tables
+
+noise:
+  type: bandlimited
+  band_hz: [3, 8, 50, 70]
+  spatial_sigma: 1.0

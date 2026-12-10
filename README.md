@@ -1,5 +1,9 @@
 # Redução de dimensionalidade × agrupamento de formas de onda sísmicas (v3)
 
+> **v4 (nesta branch):** melhorias da revisão (ruído por semente, métricas balanceadas, SOM em duas etapas, novos
+> critérios de k, ruído limitado em banda, diferença crítica), em configurações e pastas próprias. A v3 abaixo continua
+> funcionando igual. Veja [`MUDANCAS_v4.md`](MUDANCAS_v4.md) e `notebooks/analise_v4.ipynb`.
+
 Compara **sem redução, PCA, openTSNE e UMAP** combinados com **k-Means, GMM (covariância full e diag) e SOM**, com foco em
 **under/overclustering**, em dado sintético (modelo turbidítico de variação de espessura) com ruído de **10, 5 e 2 dB**.
 Os rótulos verdadeiros só entram na avaliação.

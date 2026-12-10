@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from .config import clean_config
+from .config import clean_config, noise_varies_with_seed
 from .io import file_sha1, load_raw, raw_paths, save_dataset, traces_to_matrix
-from .preprocessing import add_noise, apply_scaling, data_tag, sample_indices
+from .preprocessing import add_noise, apply_scaling, data_tag, make_noise, noise_options, noise_seed_for, sample_indices
 
 
 def prepare_dataset(cfg: dict, verbose: bool = True):
@@ -18,8 +18,17 @@ def prepare_dataset(cfg: dict, verbose: bool = True):
         raise ValueError("Use uma configuração de condition_configs(cfg): ela define o nível de ruído e as pastas.")
     traces, labels = load_raw(cfg)
     X_all, y_all, rows_all, cols_all = traces_to_matrix(traces, labels)
+    X_clean_all = X_all
     nz = cfg.get("noise") or {}
-    X_all, noise_info = add_noise(X_all, nz.get("snr_db"), nz.get("seed", 123))  # ruído ANTES do escalonamento e da amostragem
+    opts = noise_options(nz)
+    vary = noise_varies_with_seed(cfg)
+    # ruído ANTES do escalonamento e da amostragem. Com vary_with_seed, X guarda a realização da semente 0 (igual à v3)
+    # e as demais são geradas sob demanda em job_matrix() a partir de X_clean.
+    X_all, noise_info = add_noise(X_all, nz.get("snr_db"), noise_seed_for(nz.get("seed", 123), 0, vary),
+                                  kind=opts["kind"], band_hz=opts["band_hz"], dt_ms=float(cfg["data"].get("dt_ms", 4.0)),
+                                  spatial_sigma=opts["spatial_sigma"], grid_shape=tuple(labels.shape))
+    if vary:
+        noise_info = {**noise_info, "vary_with_seed": True, "base_seed": int(nz.get("seed", 123))}
     X_all, scale_info = apply_scaling(X_all, cfg["preprocessing"]["scaling"])
 
     s = cfg["sampling"]
@@ -34,6 +43,8 @@ def prepare_dataset(cfg: dict, verbose: bool = True):
         "shape": np.array(labels.shape),
         "labels_map": labels,
     }
+    if vary:
+        arrays["X_clean"] = np.ascontiguousarray(X_clean_all[idx], dtype=np.float32)
     vol_path, lab_path = raw_paths(cfg)
     sha = {vol_path.name: file_sha1(vol_path), lab_path.name: file_sha1(lab_path)}
     # o data_tag inclui: índices amostrados, pré-processamento, ruído (se houver), variante e hash dos arquivos brutos
@@ -66,3 +77,23 @@ def prepare_dataset(cfg: dict, verbose: bool = True):
             f"ruído {noise_info['snr_db']:g} dB (medido: {noise_info['measured_snr_db']:.2f} dB)")
         print(f"[{cfg['_condition']['label']}] dataset em {out} | data_tag = {tag} | X = {arrays['X'].shape} | {nz_txt}")
     return arrays, meta
+
+
+def job_matrix(cfg: dict, arrays: dict, meta: dict, seed: int | None) -> np.ndarray:
+    """Matriz de traços que a execução de semente `seed` deve usar.
+
+    Ruído fixo (v3): sempre arrays["X"]. Ruído por semente (noise.vary_with_seed, v4): X_clean + a realização de ruído
+    da semente (base + seed), gerada no volume INTEIRO e depois amostrada, como na preparação. A semente 0 devolve
+    arrays["X"] sem recalcular. Não usa rótulos.
+    """
+    nz = meta.get("noise") or {}
+    if not nz.get("vary_with_seed") or seed is None or int(seed) == 0:
+        return arrays["X"]
+    ny, nx = (int(v) for v in arrays["shape"])
+    nt = arrays["X_clean"].shape[1]
+    noise = make_noise((ny * nx, nt), nz["noise_sigma"], noise_seed_for(nz["base_seed"], seed, True),
+                       kind=nz.get("noise_type", "white"), band_hz=nz.get("band_hz"), dt_ms=float(nz.get("dt_ms", 4.0)),
+                       spatial_sigma=float(nz.get("spatial_sigma", 0.0)), grid_shape=(ny, nx))
+    X = (arrays["X_clean"] + noise[arrays["idx"]]).astype(np.float32)
+    X, _ = apply_scaling(X, cfg["preprocessing"]["scaling"])
+    return np.ascontiguousarray(X, dtype=np.float32)

@@ -1,0 +1,14 @@
+# v4 + (1e) ruído mais realista: limitado à banda do sinal e com correlação lateral. Pastas próprias.
+#   python scripts/run_experiments.py --config config/config_v4_banda.yaml
+base: config_v4.yaml
+
+paths:
+  processed_dir: data/processed_v4_banda
+  results_dir: results_v4_banda
+  figures_dir: results_v4_banda/figures
+  tables_dir: results_v4_banda/tables
+
+noise:
+  type: bandlimited
+  band_hz: [3, 8, 50, 70]          # trapézio (Ormsby) f1-f2-f3-f4 em Hz; a ondícula de 25 Hz tem energia em ~5-60 Hz
+  spatial_sigma: 1.0               # correlação lateral (filtro gaussiano em y e x, em nº de traços); 0 = independente
