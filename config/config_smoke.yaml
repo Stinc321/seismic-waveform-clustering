@@ -1,0 +1,48 @@
+# Configuração MÍNIMA para testar o ambiente/código (grade reduzida 101 x 121; ~poucos minutos).
+# Dados: python scripts/make_data.py --small   |   Uso: $env:SEISMIC_CONFIG="config/config_smoke.yaml"
+base: config.yaml
+
+paths:
+  raw_dir: data/smoke/raw
+  processed_dir: data/smoke/processed
+  cache_dir: cache/smoke
+  results_dir: results_smoke
+  figures_dir: results_smoke/figures
+  tables_dir: results_smoke/tables
+
+data:
+  horizon_index: 20
+
+noise:
+  levels_db: [10, 2]
+
+compute:
+  n_workers: 2
+  threads_per_worker: 1
+
+seeds: [0, 1, 2]
+k_values: [3, 5, 7, 9, 12, 15]
+
+reducers:
+  none: {enabled: true, grid: [{}]}
+  pca:
+    enabled: true
+    fixed: {}
+    grid: [{n_components: 2}, {n_components: 0.95}]
+  opentsne:
+    enabled: true
+    fixed: {n_components: 2, initialization: pca, metric: euclidean, n_iter: 250, early_exaggeration_iter: 100}
+    grid: [{perplexity: 30}]
+  umap:
+    enabled: true
+    fixed: {min_dist: 0.0, metric: euclidean}
+    grid: [{n_neighbors: 15, n_components: 2}, {n_neighbors: 15, n_components: 5}]
+
+clusterers:
+  kmeans: {fixed: {n_init: 3, max_iter: 100}, grid: [{}]}
+  gmm:
+    fixed: {n_init: 1, max_iter: 100, reg_covar_rel: 1.0e-6}
+    grid: [{covariance_type: full}, {covariance_type: diag}]
+  som:
+    fixed: {sigma: 1.0, learning_rate: 0.5, n_iterations: 20000, neighborhood_function: gaussian}
+    grid: [{layout: auto}]

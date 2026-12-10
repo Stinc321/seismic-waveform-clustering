@@ -1,0 +1,10 @@
+data/
+cache/
+results/
+results_smoke/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.egg-info/
+.venv/
+venv/

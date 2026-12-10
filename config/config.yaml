@@ -1,0 +1,93 @@
+# =============================================================================
+# Configuração central do projeto (lida pelo notebook e pelos scripts).
+# Outro arquivo: variável de ambiente SEISMIC_CONFIG=caminho/para/outro.yaml
+# =============================================================================
+
+paths:                              # relativos à raiz do projeto (ou absolutos)
+  raw_dir: data/raw                 # contém as pastas com_psf/ e sem_psf/ (geradas por scripts/make_data.py)
+  processed_dir: data/processed     # vira data/processed/<variante>/<condição>/
+  cache_dir: cache/embeddings       # embeddings já calculados (chave inclui os dados; compartilhado entre condições)
+  results_dir: results              # vira results/<variante>/<condição>/ (runs.csv, rótulos previstos, manifest)
+  figures_dir: results/figures      # figuras do notebook (png + pdf)
+  tables_dir: results/tables        # tabelas do notebook (csv)
+
+data:
+  variant: com_psf                  # com_psf (resolução lateral finita) | sem_psf (transições abruptas, mais fácil)
+  volume_file: pseudo_volume_horizonte_41.npz
+  volume_key: pseudo_volume
+  labels_file: labels_verdadeiros_horizonte.npz
+  labels_key: labels
+  volume_to_yxt: [1, 2, 0]          # arquivo (t, y, x) -> (y, x, t)
+  n_classes_expected: 9
+  dt_ms: 4.0
+  horizon_index: 20                 # amostra do horizonte plano (início das estruturas) = centro da janela de 41
+
+preprocessing:
+  scaling: none                     # traços NÃO são normalizados (forma e amplitude são o objeto de estudo)
+
+noise:
+  # Ruído gaussiano branco, SNR = 10*log10(P_sinal/P_ruído), P_sinal = média global de x². Mesma realização
+  # (semente) para todos os métodos; adicionado ao volume inteiro ANTES da amostragem.
+  levels_db: [10, 5, 2]             # uma condição por nível; a pasta de resultados de cada uma é separada
+  include_clean: false              # true => acrescenta a condição "sem ruído" (nada mais precisa mudar)
+  seed: 123
+
+sampling:
+  n_samples: all                    # "all" = TODOS os traços (402 x 322 = 129.444); ou um inteiro (subamostra)
+  scheme: uniform                   # uniform | balanced (só vale com n_samples inteiro)
+  seed: 0
+
+compute:
+  n_workers: 5                      # processos em paralelo
+  threads_per_worker: 2             # threads por processo (n_workers * threads <= nº de threads da CPU)
+
+seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]   # a mesma semente controla redutor (se estocástico) e agrupador
+
+k_true: 9
+# underclustering: k < 9 | exato: k = 9 | overclustering: k > 9
+k_values: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18]
+
+reducers:
+  none:                             # agrupamento direto nos traços (41 dimensões)
+    enabled: true
+    grid: [{}]
+  pca:
+    enabled: true
+    fixed: {}
+    grid:                           # inteiro = nº de componentes; float em (0,1) = variância explicada acumulada
+      - {n_components: 2}
+      - {n_components: 0.95}
+  opentsne:                         # openTSNE (tem .transform para dados novos); substitui o t-SNE do scikit-learn
+    enabled: true
+    fixed: {n_components: 2, initialization: pca, metric: euclidean, n_iter: 500, early_exaggeration_iter: 250}
+    grid:
+      - {perplexity: 50}
+      - {perplexity: 100}
+  umap:
+    enabled: true
+    fixed: {min_dist: 0.0, metric: euclidean}
+    grid:
+      - {n_neighbors: 15, n_components: 2}
+      - {n_neighbors: 15, n_components: 5}
+      - {n_neighbors: 50, n_components: 2}
+      - {n_neighbors: 50, n_components: 5}
+
+clusterers:
+  kmeans:
+    fixed: {n_init: 10, max_iter: 300}
+    grid: [{}]
+  gmm:
+    # reg_covar_rel: regularização relativa à variância média do espaço (mesmo significado em PCA, t-SNE e UMAP)
+    fixed: {n_init: 3, max_iter: 300, reg_covar_rel: 1.0e-6}
+    grid:
+      - {covariance_type: full}
+      - {covariance_type: diag}
+  som:
+    # layout auto: grade retangular o mais quadrada possível (k=9 -> 3x3; k=12 -> 3x4); k primo ou k<4 -> 1 x k.
+    # n_iterations: nº de atualizações (independe do nº de traços; 100.000 ~ o treino anterior com 20.000 traços x 5 épocas).
+    fixed: {sigma: 1.0, learning_rate: 0.5, n_iterations: 100000, neighborhood_function: gaussian}
+    grid: [{layout: auto}]
+
+plots:
+  inline_y: auto                    # auto = linhas que, juntas, cruzam todas as classes; ou lista de índices de y
+  n_inlines: 3
