@@ -1,0 +1,3 @@
+# Ferramentas de desenvolvimento (testes e pareamento notebook <-> .py)
+pytest
+jupytext

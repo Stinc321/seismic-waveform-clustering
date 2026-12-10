@@ -27,12 +27,14 @@ import pandas as pd
 from joblib import Parallel, delayed
 
 from .clusterers import cluster
-from .config import clean_config, resolve_dir, stable_hash
+from .config import clean_config, noise_varies_with_seed, resolve_dir, stable_hash
 from .io import load_dataset
 from .metrics import class_diagnostics, external_metrics, scenario
+from .pipeline import job_matrix
+from .preprocessing import noise_seed_for
 from .reducers import is_stochastic, reduce
 
-SILHOUETTE_SAMPLE = 2000
+SILHOUETTE_SAMPLE = 2000   # padrão (v3); configurável em evaluation.silhouette_sample
 
 
 # ----------------------------------------------------------------------------- especificação dos jobs
@@ -57,6 +59,8 @@ def reducer_specs(cfg: dict) -> list[dict]:
 def clusterer_specs(cfg: dict) -> list[dict]:
     specs = []
     for name, cc in cfg["clusterers"].items():
+        if not cc.get("enabled", True):
+            continue
         fixed = cc.get("fixed", {}) or {}
         for entry in cc.get("grid", [{}]) or [{}]:
             specs.append({"name": name, "entry": entry, "params": {**fixed, **entry}, "label": _label(name, entry)})
@@ -67,6 +71,8 @@ def build_jobs(cfg: dict, data_tag: str) -> list[dict]:
     """Todos os jobs do experimento, com identificadores estáveis (dependem de dados, parâmetros e sementes)."""
     cspecs = clusterer_specs(cfg)
     ks = list(cfg["k_values"])
+    vary = noise_varies_with_seed(cfg)
+    base_noise_seed = int((cfg.get("noise") or {}).get("seed", 123))
     jobs = []
     for r in reducer_specs(cfg):
         for seed in cfg["seeds"]:
@@ -82,16 +88,17 @@ def build_jobs(cfg: dict, data_tag: str) -> list[dict]:
                 },
                 n=10,
             )
-            jobs.append(
-                {
-                    "job_id": f"{r['name']}_{stable_hash(r['params'], 6)}_s{seed:03d}_{h}",
-                    "reducer": r["name"],
-                    "reducer_label": r["label"],
-                    "rparams": r["params"],
-                    "seed": int(seed),
-                    "data_tag": data_tag,
-                }
-            )
+            job = {
+                "job_id": f"{r['name']}_{stable_hash(r['params'], 6)}_s{seed:03d}_{h}",
+                "reducer": r["name"],
+                "reducer_label": r["label"],
+                "rparams": r["params"],
+                "seed": int(seed),
+                "data_tag": data_tag,
+            }
+            if vary:   # v4: a semente também escolhe a realização do ruído (o data_tag já distingue da v3)
+                job["noise_seed"] = noise_seed_for(base_noise_seed, seed, True)
+            jobs.append(job)
     return jobs
 
 
@@ -107,11 +114,13 @@ def _atomic_write_bytes_path(final: Path, writer) -> None:
     os.replace(tmp, final)
 
 
-def embedding_key(data_tag: str, name: str, rparams: dict, seed: int) -> str:
-    """Chave do cache. Redutores determinísticos (PCA) não dependem da semente."""
-    return stable_hash(
-        {"data": data_tag, "reducer": name, "rparams": rparams, "seed": seed if is_stochastic(name) else None}, n=12
-    )
+def embedding_key(data_tag: str, name: str, rparams: dict, seed: int, noise_seed: int | None = None) -> str:
+    """Chave do cache. Redutores determinísticos (PCA) não dependem da semente; com ruído por semente (v4), todos
+    dependem da realização do ruído (noise_seed). Sem noise_seed, a chave é idêntica à da v3."""
+    obj = {"data": data_tag, "reducer": name, "rparams": rparams, "seed": seed if is_stochastic(name) else None}
+    if noise_seed is not None:
+        obj["noise_seed"] = int(noise_seed)
+    return stable_hash(obj, n=12)
 
 
 def ensure_embedding(cfg: dict, X: np.ndarray, job: dict, n_jobs: int = 1):
@@ -121,7 +130,7 @@ def ensure_embedding(cfg: dict, X: np.ndarray, job: dict, n_jobs: int = 1):
         return X.astype(np.float32, copy=False), {"time_reduce_s": 0.0}
 
     cache = resolve_dir(cfg, "cache_dir", create=True)
-    key = embedding_key(job["data_tag"], name, job["rparams"], job["seed"])
+    key = embedding_key(job["data_tag"], name, job["rparams"], job["seed"], job.get("noise_seed"))
     zpath, jpath = cache / f"{name}_{key}.npy", cache / f"{name}_{key}.json"
     if zpath.exists() and jpath.exists():
         with open(jpath, "r", encoding="utf-8") as fh:
@@ -136,7 +145,7 @@ def ensure_embedding(cfg: dict, X: np.ndarray, job: dict, n_jobs: int = 1):
 
 
 # ----------------------------------------------------------------------------- execução de um job
-def _internal_silhouette(Z: np.ndarray, labels: np.ndarray) -> float:
+def _internal_silhouette(Z: np.ndarray, labels: np.ndarray, sample: int = SILHOUETTE_SAMPLE) -> float:
     """Silhouette interna (sem rótulos verdadeiros), em subamostra FIXA (RandomState(0)) para ser comparável.
 
     Devolve NaN se houver menos de 2 clusters (ou clusters == amostras), inclusive dentro da subamostra.
@@ -150,16 +159,26 @@ def _internal_silhouette(Z: np.ndarray, labels: np.ndarray) -> float:
     if n_clusters < 2 or n_clusters >= n_samples:
         return float("nan")
 
-    if n_samples <= SILHOUETTE_SAMPLE:
+    if n_samples <= sample:
         return float(silhouette_score(Z, labels))
 
     rng = np.random.RandomState(0)
-    sample_idx = rng.choice(n_samples, size=SILHOUETTE_SAMPLE, replace=False)
+    sample_idx = rng.choice(n_samples, size=sample, replace=False)
     labels_sample = labels[sample_idx]
     n_clusters_sample = len(np.unique(labels_sample))
-    if n_clusters_sample < 2 or n_clusters_sample >= SILHOUETTE_SAMPLE:
+    if n_clusters_sample < 2 or n_clusters_sample >= sample:
         return float("nan")
     return float(silhouette_score(Z[sample_idx], labels_sample))
+
+
+def _internal_ch_db(Z: np.ndarray, labels: np.ndarray) -> tuple[float, float]:
+    """Calinski-Harabasz (maior = melhor) e Davies-Bouldin (menor = melhor), em TODOS os pontos (custo O(N·k·d))."""
+    from sklearn.metrics import calinski_harabasz_score, davies_bouldin_score
+
+    if len(np.unique(labels)) < 2:
+        return float("nan"), float("nan")
+    Z64 = np.asarray(Z, dtype=np.float64)
+    return float(calinski_harabasz_score(Z64, labels)), float(davies_bouldin_score(Z64, labels))
 
 
 def _part_paths(cfg: dict, job_id: str) -> tuple[Path, Path]:
@@ -179,18 +198,24 @@ def _run_job(cfg: dict, job: dict) -> tuple[str, int]:
     threads = int(cfg["compute"].get("threads_per_worker", 1))
     with threadpool_limits(limits=threads):
         arrays, meta = load_dataset(cfg)
-        X, y = arrays["X"], arrays["y"]
+        y = arrays["y"]
+        X = job_matrix(cfg, arrays, meta, job["seed"]) if "noise_seed" in job else arrays["X"]
         Z, rinfo = ensure_embedding(cfg, X, job, n_jobs=threads)
 
         k_true = int(cfg["k_true"])
         classes = np.unique(y)
+        ev = cfg.get("evaluation") or {}
+        sil_n = int(ev.get("silhouette_sample", SILHOUETTE_SAMPLE))
+        background = cfg["data"].get("background_class", 1)
+        som_cache: dict = {}
         rows, preds = [], {}
         for cs in clusterer_specs(cfg):
             for k in cfg["k_values"]:
                 t0 = time.perf_counter()
-                labels, cinfo = cluster(cs["name"], Z, int(k), seed=job["seed"], params=cs["params"])
+                labels, cinfo = cluster(cs["name"], Z, int(k), seed=job["seed"], params=cs["params"], cache=som_cache)
                 t_cluster = time.perf_counter() - t0
-                m = external_metrics(y, labels)  # único uso dos rótulos verdadeiros
+                m = external_metrics(y, labels, background=background)  # único uso dos rótulos verdadeiros
+                ch, db = _internal_ch_db(Z, labels)
                 rows.append(
                     {
                         "job_id": job["job_id"],
@@ -208,7 +233,10 @@ def _run_job(cfg: dict, job: dict) -> tuple[str, int]:
                         **m,
                         **class_diagnostics(y, labels, classes),   # destino de cada classe: fusão (under) / divisão (over)
                         # critérios INTERNOS (sem rótulos) para escolher k: silhouette (todos), BIC/AIC (só GMM)
-                        "silhouette_internal": _internal_silhouette(Z, labels),
+                        "silhouette_internal": _internal_silhouette(Z, labels, sil_n),
+                        "calinski_harabasz": ch,
+                        "davies_bouldin": db,
+                        "noise_seed": job.get("noise_seed", (cfg.get("noise") or {}).get("seed")),
                         "bic": float(cinfo.get("bic", np.nan)),
                         "aic": float(cinfo.get("aic", np.nan)),
                         "n_samples": int(len(Z)),
@@ -295,10 +323,11 @@ def run_conditions(conds: dict, prepare="auto", force: bool = False, verbose: in
                     p.unlink(missing_ok=True)
         pending = [j for j in jobs if not _part_paths(c, j["job_id"])[0].exists()]
         print(f"[{label}] {len(jobs)} jobs | {len(jobs) - len(pending)} já concluídos | {len(pending)} pendentes")
-        # embeddings determinísticos (PCA): calcula uma vez no processo principal, evitando condição de corrida
+        # embeddings determinísticos (PCA): calcula uma vez no processo principal, evitando condição de corrida.
+        # Com ruído por semente (v4) cada job tem seu próprio dado => não há embedding compartilhado nem corrida.
         seen = set()
         for j in pending:
-            if j["reducer"] != "none" and not is_stochastic(j["reducer"]):
+            if "noise_seed" not in j and j["reducer"] != "none" and not is_stochastic(j["reducer"]):
                 key = embedding_key(j["data_tag"], j["reducer"], j["rparams"], j["seed"])
                 if key not in seen:
                     seen.add(key)

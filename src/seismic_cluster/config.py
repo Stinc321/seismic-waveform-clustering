@@ -107,13 +107,21 @@ def condition_configs(cfg: dict) -> dict:
     out = {}
     for snr in levels:
         c = copy.deepcopy(cfg)
-        c["noise"] = {"snr_db": snr, "seed": int(nz.get("seed", 123))}
+        c["noise"] = {"snr_db": snr, "seed": int(nz.get("seed", 123)),
+                      # opções da v4 (tipo/banda/correlação espacial/ruído por semente) só são copiadas se definidas
+                      **{k: copy.deepcopy(nz[k]) for k in ("type", "band_hz", "spatial_sigma", "vary_with_seed") if k in nz}}
         tag = snr_tag(snr)
         c["_condition"] = {"tag": tag, "label": snr_label(snr), "snr_db": snr, "variant": variant}
         for key in ("processed_dir", "results_dir"):
             c["paths"][key] = str(Path(cfg["paths"][key]) / variant / tag)
         out[snr_label(snr)] = c
     return out
+
+
+def noise_varies_with_seed(cfg: dict) -> bool:
+    """True se cada semente usa uma realização própria de ruído (v4). Sem ruído (condição limpa) => False."""
+    nz = cfg.get("noise") or {}
+    return bool(nz.get("vary_with_seed", False)) and nz.get("snr_db", 0) is not None
 
 
 def stable_hash(obj, n: int = 8) -> str:

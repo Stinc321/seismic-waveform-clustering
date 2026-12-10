@@ -1,0 +1,30 @@
+# Teste rápido da v4 (grade reduzida 101 x 121). Dados: python scripts/make_data.py --small
+#   python scripts/run_experiments.py --config config/config_v4_smoke.yaml
+base: config_smoke.yaml
+
+compare_with: config_smoke.yaml              # notebook v4, seção 10: resultados da v3 usados na comparação
+
+paths:
+  processed_dir: data/smoke/processed_v4
+  results_dir: results_smoke_v4
+  figures_dir: results_smoke_v4/figures
+  tables_dir: results_smoke_v4/tables
+
+data:
+  background_class: 1
+
+noise:
+  vary_with_seed: true
+  type: white
+
+evaluation:
+  silhouette_sample: 5000
+
+clusterers:
+  som:
+    enabled: false
+  som_proto:
+    enabled: true
+    fixed: {grid: [8, 8], learning_rate: 0.5, n_iterations: 20000, neighborhood_function: gaussian,
+            sigma_decay_function: linear_decay_to_one, proto_n_init: 5}
+    grid: [{}]

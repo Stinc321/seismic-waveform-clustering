@@ -8,3 +8,9 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+# v4
+results_v4/
+results_v4_banda/
+results_smoke_v4/
+results_smoke_v4_banda/
+.pytest_cache/

@@ -1,0 +1,44 @@
+# =============================================================================
+# v4: mesma grade da v3 (config.yaml) com as melhorias da revisão. config.yaml NÃO muda e continua reproduzindo a v3
+# (mesmos job_id, cache e checkpoints). Pastas próprias: nada da v3 é sobrescrito.
+#   python scripts/run_experiments.py --config config/config_v4.yaml
+#   notebook: notebooks/analise_v4.ipynb (lê SEISMIC_CONFIG; padrão = este arquivo)
+# =============================================================================
+base: config.yaml
+
+compare_with: config.yaml              # notebook v4, seção 10: resultados da v3 usados na comparação
+
+paths:
+  processed_dir: data/processed_v4
+  cache_dir: cache/embeddings      # compartilhado com a v3 (as chaves incluem o dado e a realização do ruído)
+  results_dir: results_v4
+  figures_dir: results_v4/figures
+  tables_dir: results_v4/tables
+
+data:
+  background_class: 1              # fundo (Folhelho, ~70% dos traços): fica de fora de ari_struct/ami_struct
+
+noise:
+  # (1a) uma realização de ruído por semente (semente do ruído = seed + semente da execução; a semente 0 usa a mesma
+  # realização da v3). As sementes passam a ser réplicas do DADO, não só da inicialização.
+  vary_with_seed: true
+  type: white                      # white | bandlimited (ver config_v4_banda.yaml)
+
+evaluation:
+  silhouette_sample: 10000         # (1d) v3 = 2000; classes de 1% entram com ~100 pontos em vez de ~20
+
+reducers:
+  opentsne:
+    # (1f) mais iterações (v3 = 500) para 129 mil pontos; a convergência é conferida pela divergência KL no notebook
+    fixed: {n_components: 2, initialization: pca, metric: euclidean, n_iter: 1000, early_exaggeration_iter: 250}
+
+clusterers:
+  som:
+    enabled: false                 # SOM com k neurônios (v3). Mude para true para comparar lado a lado (custo alto)
+  som_proto:
+    # (1c) SOM em duas etapas: SOM 10x10 treinado UMA vez por embedding e semente (independe de k); depois k-Means
+    # ponderado pelo nº de traços sobre os protótipos. sigma inicial = metade da grade, decaindo linearmente até 1.
+    enabled: true
+    fixed: {grid: [10, 10], learning_rate: 0.5, n_iterations: 100000, neighborhood_function: gaussian,
+            sigma_decay_function: linear_decay_to_one, proto_n_init: 10}
+    grid: [{}]

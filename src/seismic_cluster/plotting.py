@@ -30,12 +30,24 @@ INK, INK2, GRID = "#1a1a1a", "#555555", "#d9d9d9"
 
 CLASS_NAMES = {1: "Folhelho", 2: "Canal", 3: "Levee", 4: "Acreção lateral", 5: "Lobo terminal", 6: "Oxbow",
                7: "Crevasse splay", 8: "Superf. de descolamento", 9: "MTD"}
-# classe 1 (fundo, ~70% dos traços) em cinza claro; as 8 estruturas nas 8 cores categóricas
-CLASS_COLORS = {1: "#d9d9d9", **{c: CATEGORICAL[c - 2] for c in range(2, 10)}}
+# classe 1 (fundo, ~70% dos traços) em cinza claro; as estruturas 2-8 nas 7 primeiras cores categóricas.
+# MTD (9) em vinho: na v3 era cinza-escuro (#555555) e o tom clareado de um MTD dividido (~#b3b3b3) ficava igual a um
+# dos tons do Folhelho (#a8a8a8) nos mapas.
+CLASS_COLORS = {1: "#d9d9d9", **{c: CATEGORICAL[c - 2] for c in range(2, 9)}, 9: "#882255"}
 FAMILY_COLORS = {"Sem redução": CATEGORICAL[7], "PCA": CATEGORICAL[0], "openTSNE": CATEGORICAL[1], "UMAP": CATEGORICAL[2]}
 FAMILY_MARKERS = {"Sem redução": "o", "PCA": "s", "openTSNE": "^", "UMAP": "D"}
 CLUSTERER_STYLES = {"k-Means": "-", "GMM (full)": "--", "GMM (diag)": ":", "SOM": "-."}
 CLUSTERER_ORDER = ["k-Means", "GMM (full)", "GMM (diag)", "SOM"]
+
+
+def clusterer_order(names) -> list[str]:
+    """Ordem fixa dos agrupadores presentes; os não listados (ex.: "SOM 10x10 + k-Means", v4) vão ao final."""
+    names = list(dict.fromkeys(names))
+    return [c for c in CLUSTERER_ORDER if c in names] + sorted(c for c in names if c not in CLUSTERER_ORDER)
+
+
+def _cl_style(cl: str):
+    return CLUSTERER_STYLES.get(cl, (0, (5, 1, 1, 1)))
 CONDITION_COLORS = [CATEGORICAL[0], CATEGORICAL[3], CATEGORICAL[4], CATEGORICAL[6]]
 
 
@@ -307,12 +319,16 @@ def _grid_axes(nr, nc, w, h, **kw):
     return fig, axs
 
 
-def plot_metric_vs_k(df, metric: str, ref: dict, k_true: int = 9, clusterers=None, conds=None, title=""):
+def plot_metric_vs_k(df, metric: str, ref: dict, k_true: int = 9, clusterers=None, conds=None, title="", show_all: bool = False):
     """Métrica (média ± desvio entre sementes) vs k. Linhas da figura = condições de ruído; colunas = agrupadores;
-    cores = famílias de redutor (uma configuração de referência por família, ver analysis.pick_reference_configs)."""
+    cores = famílias de redutor (uma configuração de referência por família, ver analysis.pick_reference_configs).
+    show_all=True (v4): as demais configurações de cada família aparecem como linhas finas e claras (sensibilidade)."""
     d = add_method(df)
     conds = conds or condition_order(d)
-    clusterers = clusterers or [c for c in CLUSTERER_ORDER if c in set(d["clusterer_short"])]
+    clusterers = clusterers or clusterer_order(d["clusterer_short"])
+    fam_of = {"none": "Sem redução", "pca": "PCA", "opentsne": "openTSNE", "umap": "UMAP"}
+    others = d[["reducer", "reducer_short"]].drop_duplicates().assign(fam=lambda t: t["reducer"].map(fam_of))
+    others = others[~others["reducer_short"].isin(list(ref.values()))] if show_all else others.iloc[:0]
     fig, axs = _grid_axes(len(conds), len(clusterers), 3.2, 2.5, sharex=True, sharey=True)
     ks = sorted(d["k"].unique())
     for i, cond in enumerate(conds):
@@ -320,6 +336,10 @@ def plot_metric_vs_k(df, metric: str, ref: dict, k_true: int = 9, clusterers=Non
             ax = axs[i, j]
             ax.axvspan(min(ks) - 0.5, k_true - 0.5, color="#f2f2f2", linewidth=0)
             ax.axvline(k_true, color=INK2, linewidth=0.8, linestyle="--")
+            for fam, short in others[["fam", "reducer_short"]].itertuples(index=False):
+                s = d[(d["condition"] == cond) & (d["reducer_short"] == short) & (d["clusterer_short"] == cl)]
+                m = s.groupby("k")[metric].mean()
+                ax.plot(m.index, m.values, color=FAMILY_COLORS.get(fam, INK2), linewidth=0.7, alpha=0.35, zorder=1)
             for fam, short in ref.items():
                 s = d[(d["condition"] == cond) & (d["reducer_short"] == short) & (d["clusterer_short"] == cl)]
                 g = s.groupby("k")[metric]
@@ -337,8 +357,11 @@ def plot_metric_vs_k(df, metric: str, ref: dict, k_true: int = 9, clusterers=Non
                 ax.set_xlabel("k (nº de clusters)")
             if i == 0:
                 ax.text(0.02, 0.03, "← under", transform=ax.transAxes, fontsize=7, color=INK2, va="bottom")
-                ax.text(min(ks) + (max(ks) - min(ks)) * 0.99 / 1.0, 0.03, "over →", fontsize=7, color=INK2, va="bottom", ha="right")
+                ax.text(0.98, 0.03, "over →", transform=ax.transAxes, fontsize=7, color=INK2, va="bottom", ha="right")
     h, l = axs[0, 0].get_legend_handles_labels()
+    if show_all and len(others):
+        h.append(Line2D([0], [0], color=INK2, linewidth=0.7, alpha=0.5))
+        l.append("outras configurações")
     fig.legend(h, l, loc="lower center", ncol=len(l), bbox_to_anchor=(0.5, -0.01))
     fig.suptitle(title or f"{METRIC_NAMES.get(metric, metric)} em função de k (média ± desvio entre sementes)", y=1.0, fontsize=10)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
@@ -349,7 +372,7 @@ def plot_heatmap_k(df, metric: str, k: int, conds=None, title=""):
     """Média (± desvio) da métrica em k, por configuração de redutor (linhas) e agrupador (colunas); um painel por condição."""
     d = add_method(df)
     conds = conds or condition_order(d)
-    clusterers = [c for c in CLUSTERER_ORDER if c in set(d["clusterer_short"])]
+    clusterers = clusterer_order(d["clusterer_short"])
     order = (d[["reducer", "reducer_short"]].drop_duplicates()
              .assign(_o=lambda t: t["reducer"].map({"none": 0, "pca": 1, "opentsne": 2, "umap": 3})).sort_values(["_o", "reducer_short"]))
     rows = order["reducer_short"].tolist()
@@ -374,7 +397,7 @@ def plot_hom_comp(df, ref: dict, conds=None, k_true: int = 9, clusterers=None):
     Underclustering: homogeneidade baixa e completude alta (canto inferior direito). Overclustering: o oposto."""
     d = add_method(df)
     conds = conds or condition_order(d)
-    clusterers = clusterers or [c for c in CLUSTERER_ORDER if c in set(d["clusterer_short"])]
+    clusterers = clusterers or clusterer_order(d["clusterer_short"])
     fig, axs = _grid_axes(1, len(conds), 3.9, 3.9, sharex=True, sharey=True)
     for ax, cond in zip(axs[0], conds):
         ax.plot([0, 1], [0, 1], color=GRID, linewidth=0.8, zorder=0)
@@ -384,7 +407,7 @@ def plot_hom_comp(df, ref: dict, conds=None, k_true: int = 9, clusterers=None):
                 g = s.groupby("k")[["homogeneity", "completeness"]].mean().sort_index()
                 if g.empty:
                     continue
-                ax.plot(g["completeness"], g["homogeneity"], color=FAMILY_COLORS[fam], linestyle=CLUSTERER_STYLES.get(cl, "-"),
+                ax.plot(g["completeness"], g["homogeneity"], color=FAMILY_COLORS[fam], linestyle=_cl_style(cl),
                         linewidth=1.1, alpha=0.9)
                 ax.scatter(g["completeness"].iloc[0], g["homogeneity"].iloc[0], facecolors="white", edgecolors=FAMILY_COLORS[fam],
                            s=22, zorder=3, linewidths=1.0)
@@ -397,7 +420,7 @@ def plot_hom_comp(df, ref: dict, conds=None, k_true: int = 9, clusterers=None):
         ax.set_title(cond)
     axs[0, 0].set_ylabel("homogeneidade (cai no underclustering)")
     fam_h = [Line2D([0], [0], color=FAMILY_COLORS[f], lw=2, label=f) for f in ref]
-    cl_h = [Line2D([0], [0], color=INK2, lw=1.4, linestyle=CLUSTERER_STYLES.get(c, "-"), label=c) for c in clusterers]
+    cl_h = [Line2D([0], [0], color=INK2, lw=1.4, linestyle=_cl_style(c), label=c) for c in clusterers]
     mk_h = [Line2D([0], [0], marker="o", color="w", markerfacecolor="white", markeredgecolor=INK2, markersize=6, label="menor k"),
             Line2D([0], [0], marker="*", color="w", markerfacecolor=INK2, markersize=10, label=f"k = {k_true}")]
     fig.legend(handles=fam_h + cl_h + mk_h, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.12), fontsize=8)
@@ -410,7 +433,7 @@ def plot_metric_vs_snr(df, metric: str, k: int, ref: dict, clusterers=None):
     """Métrica em k fixo por condição de ruído (da menos para a mais ruidosa). Cores = família de redutor."""
     d = add_method(df)
     conds = condition_order(d)
-    clusterers = clusterers or [c for c in CLUSTERER_ORDER if c in set(d["clusterer_short"])]
+    clusterers = clusterers or clusterer_order(d["clusterer_short"])
     fig, axs = _grid_axes(1, len(clusterers), 3.1, 2.7, sharey=True)
     x = np.arange(len(conds))
     for ax, cl in zip(axs[0], clusterers):
@@ -540,7 +563,8 @@ def plot_criteria_curves(df, method_short: str, condition: str, k_true: int = 9)
     d = add_method(df)
     d = d[(d["method_short"] == method_short) & (d["condition"] == condition)]
     is_gmm = d["bic"].notna().any()
-    n = 3 if is_gmm else 2
+    has_ch = "calinski_harabasz" in d.columns and d["calinski_harabasz"].notna().any()   # v4
+    n = 2 + int(is_gmm) + 2 * int(has_ch)
     fig, axs = plt.subplots(n, 1, figsize=(6.2, 2.2 * n + 0.6), sharex=True)
     ks = sorted(d["k"].unique())
 
@@ -564,6 +588,11 @@ def plot_criteria_curves(df, method_short: str, condition: str, k_true: int = 9)
         band(axs[2], "bic", CATEGORICAL[3], "BIC", "min", scale=1e6)
         band(axs[2], "aic", CATEGORICAL[4], "AIC", "min", scale=1e6)
         axs[2].set_ylabel("BIC / AIC (×10⁶)")
+    if has_ch:
+        band(axs[n - 2], "calinski_harabasz", CATEGORICAL[5], "Calinski-Harabasz", "max", scale=1e3)
+        axs[n - 2].set_ylabel("Calinski-Harabasz (×10³)")
+        band(axs[n - 1], "davies_bouldin", CATEGORICAL[6], "Davies-Bouldin", "min")
+        axs[n - 1].set_ylabel("Davies-Bouldin")
     for ax in axs:
         ax.axvline(k_true, color=INK2, linewidth=0.8, linestyle="--")
         ax.legend(loc="best")
@@ -576,10 +605,11 @@ def plot_criteria_curves(df, method_short: str, condition: str, k_true: int = 9)
 
 def plot_k_selected(sel, criterion: str, conds=None, k_true: int = 9):
     """k escolhido pelo critério interno, uma ponta por semente, por método (linhas) e condição (cores).
-    ◆ = k de melhor ARI (média entre sementes); tracejado = k verdadeiro."""
+    ◆ = k de melhor ARI (ou da métrica usada em k_selection) (média entre sementes); tracejado = k verdadeiro."""
     s = sel[sel["criterion"] == criterion]
+    mname = METRIC_NAMES.get(s["metric"].iloc[0], s["metric"].iloc[0]) if "metric" in s.columns and len(s) else "ARI"
     conds = conds or condition_order(s)
-    rows = [(r, c) for r in sorted(s["reducer_short"].unique()) for c in CLUSTERER_ORDER if ((s["reducer_short"] == r) & (s["clusterer_short"] == c)).any()]
+    rows = [(r, c) for r in sorted(s["reducer_short"].unique()) for c in clusterer_order(s["clusterer_short"]) if ((s["reducer_short"] == r) & (s["clusterer_short"] == c)).any()]
     fig, ax = plt.subplots(figsize=(7.2, 0.27 * len(rows) + 1.5))
     rng = np.random.default_rng(0)
     for yi, (r, c) in enumerate(rows):
@@ -588,7 +618,7 @@ def plot_k_selected(sel, criterion: str, conds=None, k_true: int = 9):
             ax.scatter(t["k_selected"] + rng.uniform(-0.18, 0.18, len(t)), np.full(len(t), yi + (j - (len(conds) - 1) / 2) * 0.22),
                        s=9, color=CONDITION_COLORS[j % 4], alpha=0.75, linewidths=0, label=cond if yi == 0 else None)
         kb = s[(s["reducer_short"] == r) & (s["clusterer_short"] == c)]["k_best"].mean()
-        ax.scatter(kb, yi, marker="D", s=26, color="white", edgecolors=INK, linewidths=0.9, zorder=5, label="k de melhor ARI" if yi == 0 else None)
+        ax.scatter(kb, yi, marker="D", s=26, color="white", edgecolors=INK, linewidths=0.9, zorder=5, label=f"k de melhor {mname}" if yi == 0 else None)
     ax.axvline(k_true, color=INK2, linewidth=0.8, linestyle="--")
     ax.set_yticks(range(len(rows)), [f"{r} + {c}" for r, c in rows], fontsize=7)
     ax.invert_yaxis()
@@ -600,11 +630,11 @@ def plot_k_selected(sel, criterion: str, conds=None, k_true: int = 9):
     return fig
 
 
-def plot_regret_heatmap(summary, conds=None, criteria=("Silhouette", "BIC", "AIC")):
-    """Perda média de ARI por usar o k escolhido pelo critério em vez do melhor k da grade (menor = melhor)."""
+def plot_regret_heatmap(summary, conds=None, criteria=("Silhouette", "BIC", "AIC"), metric_label: str = "ARI"):
+    """Perda média da métrica (ARI por padrão) por usar o k escolhido pelo critério em vez do melhor k da grade (menor = melhor)."""
     s = summary[summary["criterion"].isin(criteria)]
     conds = conds or list(dict.fromkeys(s["condition"]))
-    rows = [(r, c) for r in sorted(s["reducer_short"].unique()) for c in CLUSTERER_ORDER if ((s["reducer_short"] == r) & (s["clusterer_short"] == c)).any()]
+    rows = [(r, c) for r in sorted(s["reducer_short"].unique()) for c in clusterer_order(s["clusterer_short"]) if ((s["reducer_short"] == r) & (s["clusterer_short"] == c)).any()]
     cols = [(cr, cd) for cr in criteria for cd in conds if ((s["criterion"] == cr) & (s["condition"] == cd)).any()]
     M = np.full((len(rows), len(cols)), np.nan)
     for i, (r, c) in enumerate(rows):
@@ -619,7 +649,59 @@ def plot_regret_heatmap(summary, conds=None, criteria=("Silhouette", "BIC", "AIC
     ax.set_yticks(range(len(rows)), [f"{r} + {c}" for r, c in rows], fontsize=7)
     ax.grid(False)
     _annotate_heat(ax, M, fmt="{:.2f}", vmax=vmax, cmap="Oranges", fontsize=6.5)
-    fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02, label="perda de ARI (melhor k − k escolhido)")
+    fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02, label=f"perda de {metric_label} (melhor k − k escolhido)")
     ax.set_title("Custo de escolher k sem rótulos", fontsize=9.5)
     fig.tight_layout()
+    return fig
+
+
+# ----------------------------------------------------------------------------- v4: desempenho por classe e diferença crítica
+def plot_class_f1_heatmap(table, k: int, condition: str):
+    """F1 médio por classe (colunas) e método (linhas): quais estruturas cada método perde (tabela de class_f1_table)."""
+    M = table.to_numpy(dtype=float)
+    cls = list(table.columns)
+    fig, ax = plt.subplots(figsize=(1.8 + 0.62 * len(cls), 1.1 + 0.3 * len(table)))
+    im = ax.imshow(M, cmap="Blues", vmin=0, vmax=1, aspect="auto")
+    ax.set_xticks(range(len(cls)), [f"{c} · {CLASS_NAMES.get(int(c), '')}" for c in cls], rotation=35, ha="right", fontsize=7)
+    ax.set_yticks(range(len(table)), table.index, fontsize=7)
+    ax.grid(False)
+    _annotate_heat(ax, M, fmt="{:.2f}", fontsize=6.5)
+    value = table.attrs.get("value", "F1")
+    fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02, label=f"{value} médio entre sementes")
+    ax.set_title(f"{value} por classe — k = {k}, {condition}", fontsize=9.5)
+    fig.tight_layout()
+    return fig
+
+
+def plot_critical_difference(res: dict, title: str = ""):
+    """Diagrama de diferença crítica (Demšar, 2006): posto médio de cada método (1 = melhor); métodos ligados por
+    uma barra NÃO diferem significativamente (Nemenyi). `res` vem de analysis.critical_difference."""
+    ranks, cd = res["ranks"], res["cd"]
+    m = len(ranks)
+    lo, hi = 1, max(m, int(np.ceil(ranks.max())))
+    half = int(np.ceil(m / 2))
+    n_cl = len(res["cliques"])
+    fig_h = 1.3 + 0.24 * half + 0.12 * n_cl
+    fig, ax = plt.subplots(figsize=(9.0, fig_h))
+    ax.set_xlim(lo - 0.5, hi + 0.5)
+    ax.set_ylim(-(half + 1.2), 1.6)
+    ax.axis("off")
+    ax.plot([lo, hi], [0, 0], color=INK, linewidth=0.9)
+    for t in range(lo, hi + 1):
+        ax.plot([t, t], [0, 0.12], color=INK, linewidth=0.8)
+        ax.text(t, 0.22, str(t), ha="center", va="bottom", fontsize=7)
+    ax.plot([lo, lo + cd], [1.15, 1.15], color=CATEGORICAL[3], linewidth=2)
+    ax.text(lo + cd / 2, 1.25, f"CD = {cd:.2f}", ha="center", va="bottom", fontsize=7.5, color=CATEGORICAL[3])
+    for i, (name, r) in enumerate(ranks.items()):
+        left = i < half
+        row = i if left else m - 1 - i
+        yy = -(row + 0.9)
+        x_text = lo - 0.45 if left else hi + 0.45
+        ax.plot([r, r, x_text], [0, yy, yy], color=INK2, linewidth=0.6)
+        ax.text(x_text + (-0.05 if left else 0.05), yy, f"{name} ({r:.1f})", ha="right" if left else "left", va="center", fontsize=7)
+    for j, cl in enumerate(res["cliques"]):
+        yb = -0.25 - 0.14 * j
+        ax.plot([ranks[cl[0]] - 0.03, ranks[cl[-1]] + 0.03], [yb, yb], color=CATEGORICAL[0], linewidth=2.2, solid_capstyle="round")
+    ax.set_title(title or f"Diferença crítica (Nemenyi, α = 0,05) — {res['n_seeds']} sementes, Friedman p = {res['friedman_p']:.2g}",
+                 fontsize=9.5)
     return fig
